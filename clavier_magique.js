@@ -1,26 +1,24 @@
-import exData from './exercies.json' with {type: 'json'};
-import keyboardLayoutData from './keyboard_layouts.json' with {type: 'json'}
+import exData from './exercies.json' with { type: 'json' };
+import keyboardLayoutData from './keyboard_layouts.json' with { type: 'json' };
 import {
     initLeaderboard, onLeaderboardChange, addRecord, getRankings,
-    connectFile, reconnectFile, getStorageInfo, exportRecords, importRecords, getAllRecords,
-    formatTime, wordsPerMinute
+    getAllRecords, formatTime, wordsPerMinute
 } from './leaderboard.js';
 
 const EXERCISES = exData;
 const KEYBOARD_LAYOUTS = keyboardLayoutData;
 
-
 let currentLevel = 0;
 let currentExerciseIndex = 0;
-let targetText = "";
+let targetText = '';
 let currentIndex = 0;
-let currentLayout = "AZERTY";
+let currentLayout = 'AZERTY';
 let soundEnabled = true;
 let totalErrors = 0;
 let totalTyped = 0;
 let shiftActive = false;
 
-// Timer: starts on the first key pressed, stops when the last character is typed
+// Timer starts on the first key pressed and stops on the last character
 let startTime = null;
 let finalTime = null;
 let timerInterval = null;
@@ -29,6 +27,17 @@ let recordSaved = false;
 let lastSavedId = null;
 
 const PLAYER_NAME_KEY = 'cm_player_name';
+
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+
+const keyboardEl = document.getElementById('virtual-keyboard');
+const typingArea = document.getElementById('typing-area');
+const levelSelect = document.getElementById('level-select');
+const partProgressSelect = document.getElementById('part-progress-select');
+const lbModal = document.getElementById('leaderboard-modal');
+
+let lbTab = 'sentence'; // 'sentence' | 'all'
 
 function updateTimerDisplay() {
     const el = document.getElementById('stat-time');
@@ -62,14 +71,11 @@ function stopTimer() {
     updateTimerDisplay();
 }
 
-const AudioCtx = window.AudioContext || window.webkitAudioContext;
-let audioCtx = null;
-
 function initAudio() {
-    if (!audioCtx) {
+    if (!audioCtx && AudioCtx) {
         audioCtx = new AudioCtx();
     }
-    if (audioCtx.state === 'suspended') {
+    if (audioCtx && audioCtx.state === 'suspended') {
         audioCtx.resume();
     }
 }
@@ -77,50 +83,39 @@ function initAudio() {
 function playSound(type) {
     if (!soundEnabled) return;
     initAudio();
+    if (!audioCtx) return;
 
     try {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-
         const now = audioCtx.currentTime;
+        const playTone = (freqStart, freqEnd, duration, gainPeak, toneType, delay = 0) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            osc.type = toneType;
+            osc.frequency.setValueAtTime(freqStart, now + delay);
+            if (freqEnd !== null) {
+                osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + duration);
+            }
+            gain.gain.setValueAtTime(gainPeak, now + delay);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + delay + duration);
+
+            osc.start(now + delay);
+            osc.stop(now + delay + duration);
+        };
 
         if (type === 'correct') {
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(587.33, now);
-            osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
-            gain.gain.setValueAtTime(0.15, now);
-            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-            osc.start(now);
-            osc.stop(now + 0.08);
+            playTone(587.33, 880, 0.08, 0.15, 'sine');
         } else if (type === 'error') {
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(180, now);
-            osc.frequency.linearRampToValueAtTime(110, now + 0.15);
-            gain.gain.setValueAtTime(0.2, now);
-            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-            osc.start(now);
-            osc.stop(now + 0.15);
+            playTone(180, 110, 0.15, 0.2, 'triangle');
         } else if (type === 'victory') {
-            const notes = [523.25, 659.25, 783.99, 1046.50];
-            notes.forEach((freq, i) => {
-                const noteOsc = audioCtx.createOscillator();
-                const noteGain = audioCtx.createGain();
-                noteOsc.connect(noteGain);
-                noteGain.connect(audioCtx.destination);
-
-                noteOsc.type = 'sine';
-                noteOsc.frequency.setValueAtTime(freq, now + i * 0.1);
-                noteGain.gain.setValueAtTime(0.2, now + i * 0.1);
-                noteGain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
-
-                noteOsc.start(now + i * 0.1);
-                noteOsc.stop(now + i * 0.1 + 0.3);
+            [523.25, 659.25, 783.99, 1046.50].forEach((freq, i) => {
+                playTone(freq, null, 0.3, 0.2, 'sine', i * 0.1);
             });
         }
-    } catch (e) {
-        console.log("Audio not allowed yet");
+    } catch {
+        // Audio context blocked before gesture
     }
 }
 
@@ -135,14 +130,8 @@ function speakCurrentText() {
     }
 }
 
-const keyboardEl = document.getElementById('virtual-keyboard');
-const typingArea = document.getElementById('typing-area');
-const levelSelect = document.getElementById('level-select');
-const partProgressSelect = document.getElementById('part-progress-select')
-
 function toggleShift() {
     shiftActive = !shiftActive;
-    console.log('test')
     renderVirtualKeyboard();
 }
 
@@ -153,33 +142,42 @@ function resetShift() {
     }
 }
 
-// Returns { base, shift } for any layout key entry
 function normalizeKey(entry) {
-    if (typeof entry === "string") {
+    if (typeof entry === 'string') {
         if (/^[a-z]$/.test(entry)) {
             return { base: entry, shift: entry.toUpperCase() };
         }
-        // Everything else shifts to itself
         return { base: entry, shift: entry };
     }
     return entry;
 }
 
-// The character produced by a key given current shift state
 function getVirtualKeyValue(entry) {
     const { base, shift } = normalizeKey(entry);
     return shiftActive ? shift : base;
 }
 
-// Find the original layout entry matching a base character
-function findKeyEntry(baseChar) {
-    const target = baseChar.toLowerCase();
-    for (const row of KEYBOARD_LAYOUTS[currentLayout]) {
+function findKeyElementForChar(charToType) {
+    if (charToType === ' ') {
+        return document.querySelector('[data-key="space"]');
+    }
+
+    const lower = charToType.toLowerCase();
+    const direct = document.querySelector(`[data-key="${CSS.escape(lower)}"]`);
+    if (direct) return direct;
+
+    const layout = KEYBOARD_LAYOUTS[currentLayout] || [];
+    for (const row of layout) {
         for (const item of row) {
             if (item === 'shift' || item === 'Space') continue;
-            const { base } = normalizeKey(item);
-            if (base.toLowerCase() === target) {
-                return item;
+            const { base, shift } = normalizeKey(item);
+            if (
+                base === charToType ||
+                shift === charToType ||
+                base.toLowerCase() === lower ||
+                shift.toLowerCase() === lower
+            ) {
+                return document.querySelector(`[data-key="${CSS.escape(base.toLowerCase())}"]`);
             }
         }
     }
@@ -188,8 +186,7 @@ function findKeyEntry(baseChar) {
 
 function renderVirtualKeyboard() {
     keyboardEl.innerHTML = '';
-
-    const layout = KEYBOARD_LAYOUTS[currentLayout];
+    const layout = KEYBOARD_LAYOUTS[currentLayout] || [];
 
     layout.forEach(row => {
         const rowEl = document.createElement('div');
@@ -234,27 +231,25 @@ function renderVirtualKeyboard() {
     updateHighlightedKey();
 }
 
+function isShiftSymbol(char) {
+    const shiftedSymbols = [
+        '!', '@', '#', '$', '%', '^', '&', '*',
+        '(', ')', '_', '+',
+        '?', '>', '<', ':', '"', '|', '~',
+        '¨', '£', 'µ', '§', '°'
+    ];
+    return shiftedSymbols.includes(char);
+}
+
 function updateHighlightedKey() {
     document
-        .querySelectorAll('.key-target')
-        .forEach(el => el.classList.remove('key-target'));
-
-    document
-        .querySelectorAll('.shift-required')
-        .forEach(el => el.classList.remove('shift-required'));
+        .querySelectorAll('.key-target, .shift-required')
+        .forEach(el => el.classList.remove('key-target', 'shift-required'));
 
     if (currentIndex >= targetText.length) return;
 
     const charToType = targetText[currentIndex];
-
-    const keyToFind = charToType === ' '
-        ? 'space'
-        : charToType.toLowerCase();
-
-    const keyEl = document.querySelector(
-        `[data-key="${CSS.escape(keyToFind)}"]`
-    );
-
+    const keyEl = findKeyElementForChar(charToType);
     if (keyEl) {
         keyEl.classList.add('key-target');
     }
@@ -271,28 +266,21 @@ function updateHighlightedKey() {
     }
 }
 
-function isShiftSymbol(char) {
-    const shiftedSymbols = [
-        '!', '@', '#', '$', '%', '^', '&', '*',
-        '(', ')', '_', '+',
-        '?', '>', '<', ':', '"', '|', '~',
-        '¨', '£', 'µ', '§', '°'
-    ];
-
-    return shiftedSymbols.includes(char);
-}
-
 function loadTitles() {
-    levelSelect.innerHTML += EXERCISES.map((item, index) => `<option value="${index}">${item.title}</option>`).join('');
+    levelSelect.innerHTML = EXERCISES
+        .map((item, index) => `<option value="${index}">${item.title}</option>`)
+        .join('');
 }
 
 function loadPartProgressSelection() {
-    const levelList = EXERCISES[currentLevel]['task'];
-    partProgressSelect.innerHTML = levelList.map((_, index) => `<option value="${index}">${index + 1}/${levelList.length}</option>`).join('');
+    const levelList = EXERCISES[currentLevel].task;
+    partProgressSelect.innerHTML = levelList
+        .map((_, index) => `<option value="${index}">${index + 1}/${levelList.length}</option>`)
+        .join('');
 }
 
 function loadExercise() {
-    const levelList = EXERCISES[currentLevel]['task'];
+    const levelList = EXERCISES[currentLevel].task;
     targetText = levelList[currentExerciseIndex % levelList.length];
     currentIndex = 0;
     totalErrors = 0;
@@ -308,24 +296,20 @@ function loadExercise() {
     return levelList;
 }
 
-
 function renderTextDisplay() {
     typingArea.innerHTML = '';
 
-    // Split targetText into words while keeping spaces attached
-    // This regex splits by spaces but keeps the space in the array
     const words = targetText.split(/(\s+)/);
     let globalIndex = 0;
 
     words.forEach(word => {
-        // Create a wrapper for each word so it never breaks mid-word
         const wordSpan = document.createElement('span');
         wordSpan.className = 'inline-flex flex-wrap items-center whitespace-nowrap';
 
         for (let i = 0; i < word.length; i++) {
             const char = word[i];
             const charSpan = document.createElement('span');
-            const currentIndexRef = globalIndex; // capture current index
+            const currentIndexRef = globalIndex;
 
             if (char === ' ') {
                 charSpan.innerText = '\u00A0';
@@ -365,15 +349,7 @@ function handleInput(pressedKey) {
     const expectedChar = targetText[currentIndex];
     totalTyped++;
 
-    let isCorrect = false;
-
-    if (expectedChar === ' ' && pressedKey === ' ') {
-        isCorrect = true;
-    } else if (pressedKey === expectedChar) {
-        isCorrect = true;
-    }
-
-    if (isCorrect) {
+    if (pressedKey === expectedChar) {
         playSound('correct');
         currentIndex++;
         renderTextDisplay();
@@ -393,9 +369,8 @@ function handleInput(pressedKey) {
         card.classList.add('shake-error');
         setTimeout(() => card.classList.remove('shake-error'), 300);
 
-        const pressedKeyEl = document.querySelector(
-            `[data-key="${CSS.escape(pressedKey.toLowerCase())}"]`
-        );
+        const errorKey = pressedKey === ' ' ? 'space' : pressedKey.toLowerCase();
+        const pressedKeyEl = document.querySelector(`[data-key="${CSS.escape(errorKey)}"]`);
         if (pressedKeyEl) {
             pressedKeyEl.classList.add('bg-red-400', 'text-white');
             setTimeout(() => {
@@ -406,8 +381,7 @@ function handleInput(pressedKey) {
 }
 
 function handleBackspace() {
-    if (finalTime !== null) return; // exercise already finished
-    if (currentIndex <= 0) return;
+    if (finalTime !== null || currentIndex <= 0) return;
 
     currentIndex--;
     if (totalTyped > 0) totalTyped--;
@@ -458,7 +432,6 @@ function handleVictory() {
     nameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || '';
     document.getElementById('save-feedback').innerText = '';
     document.getElementById('btn-save-record').disabled = false;
-    renderVictoryFileNotice();
 
     const starsEl = document.getElementById('modal-stars');
     const badgeEl = document.getElementById('modal-badge');
@@ -479,8 +452,6 @@ function handleVictory() {
 }
 
 /* ---------- Leaderboard ---------- */
-
-const lbModal = document.getElementById('leaderboard-modal');
 
 async function saveRecord() {
     if (recordSaved || finalTime === null) return;
@@ -511,7 +482,7 @@ async function saveRecord() {
     });
     lastSavedId = record ? record.id : null;
 
-    const rankings = getRankings(level, targetText);
+    const rankings = await getRankings(level, targetText);
     const rank = rankings.findIndex(r => r.name.toLowerCase() === name.toLowerCase()) + 1;
     const isBest = rankings.some(r => r.id === lastSavedId);
 
@@ -521,13 +492,14 @@ async function saveRecord() {
         : `✅ Enregistré ! (Ton meilleur temps reste n°${rank}.)`;
 }
 
-let lbTab = 'sentence'; // 'sentence' | 'all'
-
-function renderLeaderboard() {
+async function renderLeaderboard() {
     const level = EXERCISES[currentLevel].title;
     const sentenceMode = lbTab === 'sentence';
     const all = getAllRecords();
-    const rows = sentenceMode ? getRankings(level, targetText).slice(0, 10) : all.slice(0, 50);
+
+    const rankings = sentenceMode ? await getRankings(level, targetText) : [];
+    const rows = sentenceMode ? rankings.slice(0, 10) : all.slice(0, 50);
+
     const list = document.getElementById('lb-list');
 
     document.getElementById('lb-tab-sentence').className =
@@ -562,6 +534,7 @@ function renderLeaderboard() {
         name.className = 'block truncate font-bold text-slate-700';
         name.textContent = r.name;
         nameWrap.appendChild(name);
+
         if (!sentenceMode) {
             const ex = document.createElement('span');
             ex.className = 'block truncate text-xs text-slate-400 font-semibold';
@@ -580,44 +553,10 @@ function renderLeaderboard() {
         li.append(rank, nameWrap, time, extra);
         list.appendChild(li);
     });
-
-    renderStorageStatus();
 }
 
-function renderStorageStatus() {
-    const info = getStorageInfo();
-    const statusEl = document.getElementById('lb-storage-status');
-    const connectBtn = document.getElementById('lb-connect');
-
-    connectBtn.classList.add('hidden');
-
-    if (!info.supported) {
-        statusEl.textContent = '💾 Les records sont gardés dans ce navigateur. Pour écrire dans un fichier .json automatiquement, utilise Chrome ou Edge (sinon : Exporter / Importer).';
-        return;
-    }
-
-    if (info.status === 'connected') {
-        statusEl.textContent = `💾 Les records sont enregistrés dans le fichier « ${info.fileName} ».`;
-        connectBtn.innerHTML = '<i class="fa-solid fa-file-circle-plus"></i> Changer de fichier';
-        connectBtn.dataset.action = 'connect';
-    } else if (info.status === 'needs-permission') {
-        statusEl.textContent = `⚠️ Autorise de nouveau l'accès au fichier « ${info.fileName} » pour y enregistrer les records.`;
-        connectBtn.innerHTML = '<i class="fa-solid fa-lock-open"></i> Autoriser';
-        connectBtn.dataset.action = 'reconnect';
-    } else if (info.status === 'error') {
-        statusEl.textContent = '❌ Impossible d\'écrire dans le fichier. Les records sont gardés dans ce navigateur.';
-        connectBtn.innerHTML = '<i class="fa-solid fa-file-circle-plus"></i> Choisir un fichier';
-        connectBtn.dataset.action = 'connect';
-    } else {
-        statusEl.textContent = '💾 Les records sont gardés dans ce navigateur. Choisis un fichier leaderboard.json pour les sauvegarder sur ton ordinateur.';
-        connectBtn.innerHTML = '<i class="fa-solid fa-file-circle-plus"></i> Choisir leaderboard.json';
-        connectBtn.dataset.action = 'connect';
-    }
-    connectBtn.classList.remove('hidden');
-}
-
-function openLeaderboard() {
-    renderLeaderboard();
+async function openLeaderboard() {
+    await renderLeaderboard();
     lbModal.classList.remove('hidden');
 }
 
@@ -625,39 +564,28 @@ function closeLeaderboard() {
     lbModal.classList.add('hidden');
 }
 
-document.getElementById('lb-tab-sentence').addEventListener('click', () => { lbTab = 'sentence'; renderLeaderboard(); });
-document.getElementById('lb-tab-all').addEventListener('click', () => { lbTab = 'all'; renderLeaderboard(); });
-
-// Warn on the victory screen when records are NOT going into a JSON file yet
-function renderVictoryFileNotice() {
-    const info = getStorageInfo();
-    const box = document.getElementById('victory-file-notice');
-    const text = document.getElementById('victory-file-text');
-    const btn = document.getElementById('victory-connect');
-
-    if (!info.supported || info.status === 'connected') {
-        box.classList.add('hidden');
-        return;
+async function saveIfNamed() {
+    if (!recordSaved && document.getElementById('player-name').value.trim()) {
+        await saveRecord();
     }
-    if (info.status === 'needs-permission') {
-        text.textContent = `⚠️ Autorise l'accès à « ${info.fileName} » pour y enregistrer ce temps.`;
-        btn.textContent = 'Autoriser';
-        btn.dataset.action = 'reconnect';
-    } else {
-        text.textContent = '⚠️ Aucun fichier connecté : ce temps reste seulement dans ce navigateur (pas dans leaderboard.json).';
-        btn.textContent = 'Choisir leaderboard.json';
-        btn.dataset.action = 'connect';
-    }
-    box.classList.remove('hidden');
 }
 
-document.getElementById('victory-connect').addEventListener('click', async (e) => {
-    try {
-        if (e.currentTarget.dataset.action === 'reconnect') await reconnectFile();
-        else await connectFile();
-    } catch (err) {
-        if (err.name !== 'AbortError') console.error(err);
-    }
+function advanceExercise() {
+    currentExerciseIndex++;
+    const levelList = loadExercise();
+    partProgressSelect.value = currentExerciseIndex % levelList.length;
+}
+
+/* ---------- Events ---------- */
+
+document.getElementById('lb-tab-sentence').addEventListener('click', async () => {
+    lbTab = 'sentence';
+    await renderLeaderboard();
+});
+
+document.getElementById('lb-tab-all').addEventListener('click', async () => {
+    lbTab = 'all';
+    await renderLeaderboard();
 });
 
 document.getElementById('btn-leaderboard').addEventListener('click', openLeaderboard);
@@ -672,31 +600,10 @@ document.getElementById('player-name').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveRecord();
 });
 
-document.getElementById('lb-connect').addEventListener('click', async (e) => {
-    try {
-        if (e.currentTarget.dataset.action === 'reconnect') await reconnectFile();
-        else await connectFile();
-    } catch (err) {
-        if (err.name !== 'AbortError') console.error(err);
-    }
-});
-
-document.getElementById('lb-export').addEventListener('click', exportRecords);
-document.getElementById('lb-import').addEventListener('click', () => {
-    document.getElementById('lb-import-file').click();
-});
-document.getElementById('lb-import-file').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const added = await importRecords(file);
-    e.target.value = '';
-    document.getElementById('lb-storage-status').textContent =
-        `📥 ${added} nouveau(x) record(s) importé(s).`;
-});
-
 onLeaderboardChange(() => {
-    if (!lbModal.classList.contains('hidden')) renderLeaderboard();
-    renderVictoryFileNotice();
+    if (!lbModal.classList.contains('hidden')) {
+        renderLeaderboard().catch(err => console.error(err));
+    }
 });
 
 window.addEventListener('keyup', (e) => {
@@ -704,15 +611,13 @@ window.addEventListener('keyup', (e) => {
         shiftActive = false;
         renderVirtualKeyboard();
     }
-})
+});
 
 window.addEventListener('keydown', (e) => {
-    // Typing in the name field must not type into the exercise
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
     }
 
-    // Leaderboard open: Escape closes it, other keys are ignored
     if (!lbModal.classList.contains('hidden')) {
         if (e.key === 'Escape') closeLeaderboard();
         return;
@@ -732,7 +637,6 @@ window.addEventListener('keydown', (e) => {
         return;
     }
 
-    // Handle Backspace as an undo (no penalty)
     if (e.key === 'Backspace') {
         e.preventDefault();
         handleBackspace();
@@ -744,8 +648,6 @@ window.addEventListener('keydown', (e) => {
     }
 
     const pressedKey = e.key;
-
-    // Visual press animation on virtual key
     const lookupKey = pressedKey === ' ' ? 'space' : pressedKey.toLowerCase();
     const keyEl = document.querySelector(`[data-key="${CSS.escape(lookupKey)}"]`);
 
@@ -774,13 +676,8 @@ keyboardEl.addEventListener('click', (e) => {
         return;
     }
 
-    const entry = findKeyEntry(key);
-    if (!entry) return;
+    handleInput(target.innerText);
 
-    const pressedKey = getVirtualKeyValue(entry);
-    handleInput(pressedKey);
-
-    // Shift is a one-shot modifier
     if (shiftActive) {
         shiftActive = false;
         renderVirtualKeyboard();
@@ -820,24 +717,17 @@ document.getElementById('btn-sound').addEventListener('click', () => {
 });
 
 document.getElementById('btn-speech').addEventListener('click', speakCurrentText);
+document.getElementById('btn-next').addEventListener('click', advanceExercise);
 
-document.getElementById('btn-next').addEventListener('click', () => {
-    currentExerciseIndex++;
-    const levelList = loadExercise();
-    partProgressSelect.value = currentExerciseIndex % levelList.length;
-});
-
-partProgressSelect.addEventListener('change', () => {
-    currentExerciseIndex = partProgressSelect.value;
+partProgressSelect.addEventListener('change', (e) => {
+    currentExerciseIndex = parseInt(e.target.value, 10);
     loadExercise();
 });
 
 document.getElementById('modal-next').addEventListener('click', async () => {
     await saveIfNamed();
     document.getElementById('victory-modal').classList.add('hidden');
-    currentExerciseIndex++;
-    const levelList = loadExercise();
-    partProgressSelect.value = currentExerciseIndex % levelList.length;
+    advanceExercise();
 });
 
 document.getElementById('modal-replay').addEventListener('click', async () => {
@@ -847,17 +737,10 @@ document.getElementById('modal-replay').addEventListener('click', async () => {
     partProgressSelect.value = currentExerciseIndex % levelList.length;
 });
 
-// Leaving the victory screen saves the time if a name is filled in
-async function saveIfNamed() {
-    if (!recordSaved && document.getElementById('player-name').value.trim()) {
-        await saveRecord();
-    }
-}
-
-window.onload = function () {
-    initLeaderboard();
+window.addEventListener('DOMContentLoaded', async () => {
+    await initLeaderboard();
     renderVirtualKeyboard();
     loadTitles();
     loadPartProgressSelection();
     loadExercise();
-};
+});
