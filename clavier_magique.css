@@ -90,3 +90,8 @@ body {
 .bg-card-gradient {
     background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
 }
+/* Inputs must stay editable even though the page disables text selection */
+input {
+    user-select: text;
+    -webkit-user-select: text;
+}
